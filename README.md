@@ -21,7 +21,48 @@
 
 ---
 
-## 2. Карта компонентов
+## 2. Сводная таблица
+
+> Одна таблица «с высоты птичьего полёта». Детали — в разделах 4–5.
+
+| Маркетплейс | Вьюха / источник данных | Процесс / класс | Push / Pull | Что собирает (вход) | Что выдаёт (выход) | Матрица товаров | Фильтр магазинов | Типы остатков | Дельта | Watermark |
+|-------------|-------------------------|-----------------|-------------|---------------------|--------------------|-----------------|------------------|---------------|--------|-----------|
+| **Базовый слой** | `I_Storage_Effective_v` | ImShop, Webstore, Ozon, Сбер retail… | — | `i_storage` − резервы − scrap; тип, локация, товар | `M_Product_ID`, `Qty`, `C_BPartner_Location_ID`, `Type`, `Updated` | Нет (в JOIN-ах потребителя) | Зависит от потребителя | FMS, FRS, SAM… | Поле `Updated` | — |
+| **Яндекс.Еда** | `IP_Yandex_Eda_Stock_v` | `YandexService` (push), `NomenclatureApiServiceImpl` (pull) | Push + Pull | Effective + матрица Яндекс.Еда + FMS/FRS | `M_Product_ID` → `id` / `origin_product_id`; `Qty` → `stock` / `stocks`; магазин → `placeId` | `ip_yandex_eda_product_v` (внутри view) | `IsYandexEdaAvailable` | FMS, FRS (вероятно) | Нет | — |
+| **Яндекс.Еда СГП** | *без view* | `YandexService`, `NomenclatureApiServiceImpl` | Push + Pull | `WebstoreMechanism.createStorageCsd` (прогноз +2 дня) | То же, что Яндекс.Еда | Отдельная логика CSD | `YANDEX_SGP_ID` | — | Нет | — |
+| **Яндекс.Ресторан** | `ip_yandex_restoran_stock_v` | `MenuServiceImpl` | **Pull** | Effective + ресторанная матрица + модификаторы | `M_Product_ID` → `itemId` / `modifierId`; `Qty` → `stock` | `ip_yandex_restoran_product_v` | `ip_yandex_restoran_store_v` | FMS, FRS (вероятно) | Нет (полный SELECT на запрос) | — |
+| **Сбермаркет Retail** | `I_Storage_Effective_v` + `ip_currentpricelist_for_marketplace_v` | `SchedulerUploadStocksFull`, `SchedulerUploadStocksPartial` | **Push** | Effective + матрица 1001014 + BPL/BP | `M_Product_ID` → `offerId`; `ShopNo` → `outletId`; `Qty` → `stock` | PL `1001014` в Java | `isSberMarketAvailable = 'Y'` | FMS, FRS | Full / Partial | `AD_SysConfig.SBERMARKET_STOCK_LAST_UPDATE` (глобально) |
+| **Сбермаркет.Ресторан** | `IP_WS_Products_Sbermarket_Restaurant_Stock_V` | `SchedulerSendSbermarketRestaurantOfferFullStock`, `…PartialStock` | **Push** | Effective + ресторанная матрица; `ShopNo` в view | `M_Product_ID` → `offerId`; `ShopNo` → `outletId`; `Qty` → `stock` | Внутри view | `IsSbermarketRestauranavailable = 'Y'` | (внутри view) | Full / Partial | `IP_StorageLastUpdatedTime` (`SbermarketRestaurant`, per магазин) |
+| **Ozon Express** *(смежный)* | `I_Storage_Effective_v` | `SchedulerOzonLoadUpdatedStocksToCabinets`, `OzonApiService` | **Push** | Effective + каталог Ozon | `M_Product_ID`, `Qty` | `IP_OzonCatalog_v` | `IsOzonExpressAvailable` | — | Partial | `IP_StorageLastUpdatedTime` (`OZON`, per магазин) |
+| **Legacy Сбер** *(устар.)* | `I_Storage_v` | `ExportPartialStock` | Файлы на диск | Старая view + `ip_currentpricelist_v` | Файлы по магазинам | PL `1001014` | `isSberMarketAvailable` | FMS, FRS | Partial | `AD_SysConfig` |
+
+### Маппинг полей: БД → API
+
+| Маркетплейс | Товар (БД) | Количество (БД) | Магазин (БД) | Товар (API) | Количество (API) | Магазин (API) |
+|-------------|------------|-----------------|--------------|-------------|------------------|---------------|
+| Яндекс.Еда push | `M_Product_ID` | `Qty` | `shopCode` (снаружи) | `origin_product_id` | `stocks` | `origin_place_id` |
+| Яндекс.Еда pull | `M_Product_ID` | `Qty` | `placeId` → location | `id` | `stock` | `placeId` |
+| Яндекс.Ресторан | `M_Product_ID` | `Qty` | `restaurantId` → location | `itemId` / `modifierId` | `stock` | `restaurantId` |
+| Сбер Retail | `M_Product_ID` | `Qty` (≥ 0) | `ShopNo` (BPL) | `offerId` | `stock` | `outletId` |
+| Сбер.Ресторан | `M_Product_ID` | `Qty` | `ShopNo` (в view) | `offerId` | `stock` | `outletId` |
+
+### Что общее / что разное
+
+| Аспект | Общее для всех FM-каналов | Различается по каналам |
+|--------|---------------------------|------------------------|
+| Расчёт остатка | `i_storage` − резервы (через Effective) | СГП, предзаказ, CSD — отдельно |
+| Ключ данных | `(локация, товар) → qty` | — |
+| Типы FM/FR | `FMS`, `FRS` | SAM и др. — только отдельные каналы |
+| Матрица SKU | Принцип один: только товары из прайса канала | Разные view / PL ID |
+| Магазины | Только активные BPL с флагом канала | Разные флаги (`isSberMarketAvailable`, `IsYandexEdaAvailable`…) |
+| Нормализация qty | Отрицательные → 0 | Явно в Сбер; в view — вероятно |
+| Доставка данных | — | Push (Сбер, Ozon) vs Pull (Яндекс) |
+| Дельта | Идея watermark | Глобальный sysconfig vs per-store |
+| Кэшировать вместе? | **Да:** слой `I_Storage_Effective_v` | **Нет:** матрицы и API-форматы |
+
+---
+
+## 3. Карта компонентов
 
 ```mermaid
 flowchart TB
@@ -70,9 +111,9 @@ flowchart TB
 
 ---
 
-## 3. Детальный разбор по компонентам
+## 4. Детальный разбор по компонентам
 
-### 3.1. `I_Storage_Effective_v` — базовый слой «эффективных» остатков
+### 4.1. `I_Storage_Effective_v` — базовый слой «эффективных» остатков
 
 #### Что собирает (входные данные, по косвенным признакам)
 
@@ -114,7 +155,7 @@ flowchart TB
 
 ---
 
-### 3.2. `IP_Yandex_Eda_Stock_v` — Яндекс.Еда
+### 4.2. `IP_Yandex_Eda_Stock_v` — Яндекс.Еда
 
 #### Потребители
 
@@ -161,7 +202,7 @@ SELECT M_Product_ID, Qty
 
 ---
 
-### 3.3. `ip_yandex_restoran_stock_v` — Яндекс.Ресторан
+### 4.3. `ip_yandex_restoran_stock_v` — Яндекс.Ресторан
 
 #### Потребители
 
@@ -196,7 +237,7 @@ SELECT M_Product_ID, Qty
 
 ---
 
-### 3.4. `IP_WS_Products_Sbermarket_Restaurant_Stock_V` — Сбермаркет.Ресторан
+### 4.4. `IP_WS_Products_Sbermarket_Restaurant_Stock_V` — Сбермаркет.Ресторан
 
 #### Потребители
 
@@ -241,7 +282,7 @@ SELECT v.M_Product_ID, v.ShopNo, v.Qty
 
 ---
 
-### 3.5. `SchedulerUploadStocksFull` / `SchedulerUploadStocksPartial` — Сбермаркет Retail
+### 4.5. `SchedulerUploadStocksFull` / `SchedulerUploadStocksPartial` — Сбермаркет Retail
 
 Оба процесса **не используют** отдельную маркетплейс-вьюху — работают напрямую с `I_Storage_Effective_v` + `ip_currentpricelist_for_marketplace_v`.
 
@@ -278,7 +319,7 @@ stock.setStock(qty.toString());
 
 ---
 
-## 4. Сравнительная таблица
+## 5. Сравнительная таблица (по критериям)
 
 | Критерий | I_Storage_Effective_v | IP_Yandex_Eda_Stock_v | ip_yandex_restoran_stock_v | IP_WS_Products_Sbermarket_Restaurant_Stock_V | Sber Retail schedulers |
 |----------|----------------------|----------------------|---------------------------|---------------------------------------------|------------------------|
@@ -292,9 +333,9 @@ stock.setStock(qty.toString());
 
 ---
 
-## 5. Что общего
+## 6. Что общего
 
-### 5.1. Данные
+### 6.1. Данные
 
 1. **Ключ остатка:** `(C_BPartner_Location_ID, M_Product_ID) → Qty`
 2. **Базовый расчёт qty:** таблица `i_storage` минус резервы (документировано для `I_Storage_V`, наследуется Effective)
@@ -303,14 +344,14 @@ stock.setStock(qty.toString());
 5. **Флаги магазина:** `isSberMarketAvailable`, `IsYandexEdaAvailable`, `IsSbermarketRestauranavailable`
 6. **Нормализация qty:** отрицательные → 0 (явно в Сбер retail; вероятно в вьюхах)
 
-### 5.2. Паттерны в коде
+### 6.2. Паттерны в коде
 
 1. **Сбор → батч → HTTP** — одинаковый каркас у Сбер retail и Сбер restaurant
 2. **Watermark для дельты** — два варианта (глобальный vs per-location), но идея одна
 3. **Дублирование SQL** — одни и те же JOIN-ы BPL/BP/матрица в разных модулях
 4. **Pull-модель Яндекса** — при частых опросах одни и те же вьюхи считаются многократно
 
-### 5.3. Что НЕ общее (и не стоит насильно унифицировать)
+### 6.3. Что НЕ общее
 
 - СГП / CSD / предзаказ — отдельные источники (`createStorageCsd`, `ip_available_to_order_matrix`)
 - Формат API (разные поля, лимиты, push vs pull)
@@ -319,7 +360,7 @@ stock.setStock(qty.toString());
 
 ---
 
-## 6. Проблемы текущей архитектуры
+## 7. Проблемы текущей архитектуры
 
 | # | Проблема | Влияние |
 |---|----------|---------|
@@ -332,7 +373,7 @@ stock.setStock(qty.toString());
 
 ---
 
-## 7. Варианты унификации и кэширования
+## 8. Варианты унификации и кэширования
 
 ### Вариант A. «Тонкий кэш поверх Effective» (минимальный риск)
 
@@ -445,7 +486,7 @@ CREATE UNIQUE INDEX ... ON ip_storage_effective_mv (c_bpartner_location_id, m_pr
 
 ---
 
-## 8. Рекомендуемый план (поэтапно)
+## 9. Рекомендуемый план (поэтапно)
 
 ### Этап 0 — обязательно до любой унификации
 
@@ -471,7 +512,7 @@ CREATE UNIQUE INDEX ... ON ip_storage_effective_mv (c_bpartner_location_id, m_pr
 
 ---
 
-## 9. Матрица «что кэшировать вместе»
+## 10. Матрица «что кэшировать вместе»
 
 | Данные | Общие для маркетплейсов? | Кэшировать один раз? |
 |--------|--------------------------|----------------------|
@@ -485,7 +526,7 @@ CREATE UNIQUE INDEX ... ON ip_storage_effective_mv (c_bpartner_location_id, m_pr
 
 ---
 
-## 10. Риски унификации
+## 11. Риски унификации
 
 1. **Расхождение остатков** между каналами, если раньше вьюхи считали по-разному — нужен период параллельного сравнения (shadow mode).
 2. **Pull vs Push** — кэш с TTL увеличивает лаг для pull API; для Яндекса может быть неприемлемо без короткого TTL или event-invalidation.
@@ -494,7 +535,7 @@ CREATE UNIQUE INDEX ... ON ip_storage_effective_mv (c_bpartner_location_id, m_pr
 
 ---
 
-## 11. Следующие шаги (action items)
+## 12. Следующие шаги (action items)
 
 - [ ] Получить DDL четырёх view из БД и добавить в репозиторий
 - [ ] Зафиксировать SLA актуальности остатков per маркетплейс (допустимый лаг)
@@ -504,7 +545,7 @@ CREATE UNIQUE INDEX ... ON ip_storage_effective_mv (c_bpartner_location_id, m_pr
 
 ---
 
-## 12. Ссылки на код
+## 13. Ссылки на код
 
 | Компонент | Путь |
 |-----------|------|
